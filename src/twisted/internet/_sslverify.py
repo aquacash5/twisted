@@ -4,6 +4,9 @@
 # See LICENSE for details.
 from __future__ import annotations
 
+import os
+import ssl as pyssl
+import sys
 import warnings
 from binascii import hexlify
 from collections.abc import Callable, Sequence
@@ -22,7 +25,7 @@ import attr
 from constantly import NamedConstant, Names
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.x509.oid import NameOID
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from incremental import Version
 
 from twisted.internet.abstract import isIPAddress, isIPv6Address
@@ -880,7 +883,7 @@ def trustRootFromCertificates(certificates):
             cert = cert.original
         else:
             raise TypeError(
-                "certificates items must be twisted.internet.ssl.CertBase" " instances"
+                "certificates items must be twisted.internet.ssl.CertBase instances"
             )
         certs.append(cert)
     return OpenSSLCertificateAuthorities(certs)
@@ -965,6 +968,18 @@ def platformTrust():
     @raise NotImplementedError: if this platform is not yet supported by
         Twisted.  At present, only OpenSSL is supported.
     """
+    if os.environ.get("SSL_CERT_FILE") or os.environ.get("SSL_CERT_DIR"):
+        return OpenSSLDefaultPaths()
+
+    if sys.platform != "win32" and hasattr(pyssl, "enum_certificates"):
+        SERVER_AUTH_KEY = ExtendedKeyUsageOID.SERVER_AUTH.dotted_string
+
+        return trustRootFromCertificates(
+            Certificate.load(der_bytes, format=crypto.FILETYPE_ASN1)
+            for der_bytes, encoding, trust in pyssl.enum_certificates("ROOT")
+            if encoding == "x509_asn" and (trust is True or SERVER_AUTH_KEY in trust)
+        )
+
     return OpenSSLDefaultPaths()
 
 
@@ -1425,8 +1440,7 @@ class OpenSSLCertificateOptions:
             if raiseMinimumTo:
                 if lowerMaximumSecurityTo and raiseMinimumTo > lowerMaximumSecurityTo:
                     raise ValueError(
-                        "raiseMinimumTo needs to be lower than "
-                        "lowerMaximumSecurityTo"
+                        "raiseMinimumTo needs to be lower than lowerMaximumSecurityTo"
                     )
 
                 if raiseMinimumTo > self._defaultMinimumTLSVersion:
